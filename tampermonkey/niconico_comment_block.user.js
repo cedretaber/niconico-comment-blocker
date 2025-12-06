@@ -1,0 +1,375 @@
+// ==UserScript==
+// @name         ニコニコ動画 コメントユーザーブロック
+// @namespace    http://tampermonkey.net/
+// @version      0.1.0
+// @description  ニコニコ動画で任意のユーザーのコメントをブロックできる機能
+// @author       You
+// @match        https://www.nicovideo.jp/watch/*
+// @grant        none
+// @run-at       document-start
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    const STORAGE_KEY = 'niconico_blocked_users';
+
+    // =====================================
+    // セクション1: ストレージ管理（localStorage版）
+    // =====================================
+
+    function getBlockedUsers() {
+        try {
+            const data = localStorage.getItem(STORAGE_KEY);
+            return data ? JSON.parse(data) : [];
+        } catch (error) {
+            console.error('[Niconico Block] Failed to get blocked users:', error);
+            return [];
+        }
+    }
+
+    function addBlockedUser(userId) {
+        try {
+            const blockedUsers = getBlockedUsers();
+            if (blockedUsers.includes(userId)) {
+                return true;
+            }
+            blockedUsers.push(userId);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(blockedUsers));
+            return true;
+        } catch (error) {
+            console.error('[Niconico Block] Failed to add blocked user:', error);
+            return false;
+        }
+    }
+
+    function removeBlockedUser(userId) {
+        try {
+            const blockedUsers = getBlockedUsers();
+            const filtered = blockedUsers.filter(id => id !== userId);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+            return true;
+        } catch (error) {
+            console.error('[Niconico Block] Failed to remove blocked user:', error);
+            return false;
+        }
+    }
+
+    // =====================================
+    // セクション2: Fetch APIインターセプト
+    // =====================================
+
+    // コメント番号 → userId の対応マップ
+    window.__niconico_comment_map__ = new Map();
+
+    // オリジナルのfetchを保存
+    const originalFetch = window.fetch;
+
+    // fetchをラップ
+    window.fetch = async function(...args) {
+        const [url, options] = args;
+
+        // オリジナルのfetchを実行
+        const response = await originalFetch.apply(this, args);
+
+        // コメント取得APIをインターセプト（コメント投稿は /comments を含むので除外）
+        if (typeof url === 'string' &&
+            url.includes('nvcomment.nicovideo.jp/v1/threads') &&
+            !url.includes('/comments')) {
+            try {
+                // レスポンスをクローンして処理
+                const clonedResponse = response.clone();
+                const data = await clonedResponse.json();
+
+                // コメント番号→userIdマップを作成
+                if (data.data && data.data.threads) {
+                    data.data.threads.forEach(thread => {
+                        if (thread.comments) {
+                            thread.comments.forEach(comment => {
+                                if (comment.no && comment.userId) {
+                                    window.__niconico_comment_map__.set(comment.no, {
+                                        userId: comment.userId,
+                                        body: comment.body,
+                                        postedAt: comment.postedAt
+                                    });
+                                }
+                            });
+                        }
+                    });
+
+                    console.log('[Niconico Block] Comment map created, size:', window.__niconico_comment_map__.size);
+                }
+
+                // ブロックリストを取得（localStorageから直接）
+                const blockedUsers = getBlockedUsers();
+
+                // ブロックリストがある場合、コメントをフィルタリング
+                if (blockedUsers.length > 0) {
+                    const filteredData = JSON.parse(JSON.stringify(data));
+
+                    if (filteredData.data && filteredData.data.threads) {
+                        filteredData.data.threads = filteredData.data.threads.map(thread => {
+                            const filteredComments = thread.comments ? thread.comments.filter(
+                                comment => !blockedUsers.includes(comment.userId)
+                            ) : [];
+                            return {
+                                ...thread,
+                                comments: filteredComments,
+                                commentCount: filteredComments.length
+                            };
+                        });
+                    }
+
+                    console.log('[Niconico Block] Filtered',
+                        data.data.threads.reduce((sum, t) => sum + (t.comments?.length || 0), 0) -
+                        filteredData.data.threads.reduce((sum, t) => sum + (t.comments?.length || 0), 0),
+                        'comments');
+
+                    // フィルタリング済みレスポンスを返す
+                    return new Response(JSON.stringify(filteredData), {
+                        status: response.status,
+                        statusText: response.statusText,
+                        headers: response.headers
+                    });
+                }
+            } catch (error) {
+                // コメントAPI処理中のエラー（JSONパースエラーなど）
+                console.error('[Niconico Block] Comment processing error:', error);
+                // エラーが発生した場合は元のレスポンスをそのまま返す
+            }
+        }
+
+        return response;
+    };
+
+    console.log('[Niconico Block] Fetch interceptor installed');
+
+    // =====================================
+    // セクション3: UI操作（ブロックボタン追加）
+    // =====================================
+
+    // コメント番号を取得する関数
+    function getCommentNumber() {
+        // 実際のDOM構造: <p>コメント番号：5542537</p>
+        // コメント番号が同じ要素内にあるため、正規表現で抽出
+        const allPs = Array.from(document.querySelectorAll('p'));
+        const commentNumberP = allPs.find(p => p.textContent.includes('コメント番号：'));
+
+        if (commentNumberP) {
+            // "コメント番号：5542537" から数字部分を抽出
+            const match = commentNumberP.textContent.match(/コメント番号：(\d+)/);
+            if (match) {
+                return parseInt(match[1], 10);
+            }
+        }
+
+        return null;
+    }
+
+    // ボタンコンテナを探す関数（複数の戦略でフォールバック）
+    function findButtonContainer() {
+        // 方法1: 「再生時間に移動」ボタンから探す（最も堅牢）
+        const moveButton = Array.from(document.querySelectorAll('button'))
+            .find(btn => btn.textContent.includes('再生時間'));
+        if (moveButton) {
+            return moveButton.parentElement;
+        }
+
+        // 方法2: クラス名で探す
+        const panel = document.querySelector('div[class*="bg-c_layer.surfaceHighEm"]');
+        if (panel) {
+            return panel.querySelector('div[class*="d_grid"][class*="grid-tc_"]');
+        }
+
+        return null;
+    }
+
+    // ブロックボタンを追加する関数
+    function addBlockButton(container) {
+        // 既に追加済みか確認
+        if (container.querySelector('.niconico-block-button')) {
+            return;
+        }
+
+        const blockButton = document.createElement('button');
+        blockButton.className = 'Pressable cursor_pointer p_base fs_s bdr_s hover:bg-c_layer.surfaceMediumEm niconico-block-button';
+        blockButton.textContent = 'このユーザーをブロック';
+        blockButton.style.color = '#ff6b6b';
+
+        blockButton.onclick = async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+
+            try {
+                // コメント番号を取得
+                const commentNo = getCommentNumber();
+                if (!commentNo) {
+                    alert('コメント番号を取得できませんでした');
+                    return;
+                }
+
+                // commentMapからuserIdを取得
+                const commentData = window.__niconico_comment_map__?.get(commentNo);
+                const userId = commentData?.userId;
+
+                if (!userId) {
+                    alert('ユーザーIDを取得できませんでした');
+                    return;
+                }
+
+                // 重複チェック
+                const blockedUsers = getBlockedUsers();
+                if (blockedUsers.includes(userId)) {
+                    alert(`ユーザー ${userId.substring(0, 8)}... は既にブロック済みです。\n\n※ リロードすると反映されます。`);
+                    return;
+                }
+
+                // ブロックリストに追加
+                const success = addBlockedUser(userId);
+                if (success) {
+                    const currentCount = getBlockedUsers().length;
+                    alert(`ユーザー ${userId.substring(0, 8)}... をブロックしました。\n\nブロック済みユーザー: ${currentCount}人\n\n※ ページをリロードすると反映されます。`);
+                } else {
+                    alert('ブロックに失敗しました');
+                }
+            } catch (error) {
+                console.error('[Niconico Block] Block button error:', error);
+                alert('エラーが発生しました');
+            }
+        };
+
+        container.appendChild(blockButton);
+        console.log('[Niconico Block] Block button added');
+    }
+
+    // MutationObserverでコメント詳細パネルを監視
+    function observeCommentPanel() {
+        const observer = new MutationObserver((mutations) => {
+            const buttonContainer = findButtonContainer();
+            if (buttonContainer) {
+                addBlockButton(buttonContainer);
+            }
+        });
+
+        // body全体を監視
+        if (document.body) {
+            observer.observe(document.body, {
+                childList: true,
+                subtree: true
+            });
+        }
+
+        // 初回チェック
+        setTimeout(() => {
+            const buttonContainer = findButtonContainer();
+            if (buttonContainer) {
+                addBlockButton(buttonContainer);
+            }
+        }, 1000);
+    }
+
+    // =====================================
+    // セクション4: 初期化
+    // =====================================
+
+    // DOMが準備できたらUI操作を開始
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => {
+            observeCommentPanel();
+        });
+    } else {
+        observeCommentPanel();
+    }
+
+    console.log('[Niconico Block] Tampermonkey script loaded');
+
+    // =====================================
+    // セクション5: コンソールコマンド
+    // =====================================
+
+    // ブロック済みユーザー一覧を表示（古い順、最新が下）
+    window.showBlockedUsers = function() {
+        const blocked = getBlockedUsers();
+        console.log('=== ブロック済みユーザー一覧 ===');
+        console.log(`合計: ${blocked.length}人`);
+        console.log('（古い順、最新が下に表示されます）');
+        if (blocked.length > 0) {
+            blocked.forEach((userId, index) => {
+                console.log(`${index + 1}. ${userId}`);
+            });
+            console.log('');
+            console.log(`最新: ${blocked[blocked.length - 1]}`);
+        } else {
+            console.log('（ブロック済みユーザーはいません）');
+        }
+        return blocked;
+    };
+
+    // 特定のユーザーをブロック解除
+    window.unblockUser = function(userId) {
+        if (!userId) {
+            console.error('使い方: unblockUser("ユーザーID")');
+            return false;
+        }
+
+        const blocked = getBlockedUsers();
+        if (!blocked.includes(userId)) {
+            console.warn(`ユーザー ${userId} はブロックされていません`);
+            return false;
+        }
+
+        const success = removeBlockedUser(userId);
+        if (success) {
+            console.log(`✓ ユーザー ${userId} のブロックを解除しました`);
+            console.log('ページをリロードすると反映されます');
+            const shouldReload = confirm('ページをリロードしますか？');
+            if (shouldReload) {
+                location.reload();
+            }
+        } else {
+            console.error('ブロック解除に失敗しました');
+        }
+        return success;
+    };
+
+    // 全てのブロックをクリア
+    window.clearBlockedUsers = function() {
+        const blocked = getBlockedUsers();
+        if (blocked.length === 0) {
+            console.log('ブロック済みユーザーはいません');
+            return true;
+        }
+
+        const shouldClear = confirm(`${blocked.length}人のブロックを全て解除しますか？`);
+        if (!shouldClear) {
+            console.log('キャンセルしました');
+            return false;
+        }
+
+        localStorage.removeItem(STORAGE_KEY);
+        console.log('✓ 全てのブロックを解除しました');
+        location.reload();
+        return true;
+    };
+
+    // ヘルプを表示
+    window.showBlockCommands = function() {
+        console.log('=== ニコニコ動画 コメントブロック コマンド一覧 ===');
+        console.log('');
+        console.log('showBlockedUsers()');
+        console.log('  → ブロック済みユーザーの一覧を表示');
+        console.log('');
+        console.log('unblockUser("ユーザーID")');
+        console.log('  → 特定のユーザーのブロックを解除');
+        console.log('  例: unblockUser("7a4bc...d3f2")');
+        console.log('');
+        console.log('clearBlockedUsers()');
+        console.log('  → 全てのブロックを解除（確認あり）');
+        console.log('');
+        console.log('showBlockCommands()');
+        console.log('  → このヘルプを表示');
+    };
+
+    // 初回起動時にヘルプを表示
+    console.log('[Niconico Block] コマンド一覧を見るには showBlockCommands() を実行してください');
+})();

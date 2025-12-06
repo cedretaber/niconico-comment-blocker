@@ -1,0 +1,180 @@
+# Tampermonkey版 ニコニコ動画コメントブロック
+
+Tampermonkeyを使用してニコニコ動画のコメントをユーザー単位でブロックするスクリプトです。
+
+## インストール方法
+
+### 1. Tampermonkeyをインストール
+
+Tampermonkey拡張機能をブラウザにインストールしてください：
+- [Chrome版](https://chrome.google.com/webstore/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo)
+- [Firefox版](https://addons.mozilla.org/en-US/firefox/addon/tampermonkey/)
+- [Edge版](https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd)
+
+### 2. スクリプトをインストール
+
+1. Tampermonkeyのアイコンをクリック
+2. 「新しいスクリプトを作成」を選択
+3. [niconico_comment_block.user.js](./niconico_comment_block.user.js) の内容をコピー＆ペースト
+4. Ctrl+S（またはCmd+S）で保存
+
+または、GitHubなどに公開している場合は、`.user.js`ファイルに直接アクセスすると自動的にインストールダイアログが表示されます。
+
+## 使い方
+
+### ユーザーをブロックする
+
+1. ニコニコ動画のページ（例: https://www.nicovideo.jp/watch/sm9）を開く
+2. 動画プレイヤー右側のコメントリストから、ブロックしたいユーザーのコメントをクリック
+3. コメント詳細パネルが表示される
+4. **「このユーザーをブロック」ボタン**（赤色）をクリック
+5. ブロック完了メッセージが表示される（現在のブロック数も表示）
+6. 複数ユーザーをブロックしたい場合は、手順2-5を繰り返す
+7. ページをリロード（F5）すると、ブロックしたユーザーのコメントが非表示になる
+
+### 動作確認
+
+ブロック後、以下の箇所でコメントが非表示になります：
+- 動画上に流れる弾幕コメント
+- 右側のコメントリスト
+
+### ブロック管理コマンド
+
+開発者ツールのConsoleで以下のコマンドが使用できます：
+
+```javascript
+// コマンド一覧を表示
+showBlockCommands()
+
+// ブロック済みユーザー一覧を表示（古い順、最新が下）
+showBlockedUsers()
+// 出力例:
+// === ブロック済みユーザー一覧 ===
+// 合計: 2人
+// （古い順、最新が下に表示されます）
+// 1. 7a4bc3d1e8f2a5b9c4d7e0f3a6b8c1d4
+// 2. 8b5cd4e2f9a3b6c0d8e1f4a7b9c2d5e3
+//
+// 最新: 8b5cd4e2f9a3b6c0d8e1f4a7b9c2d5e3
+
+// 特定のユーザーのブロックを解除
+unblockUser("ユーザーID")
+// 例: unblockUser("7a4bc3d1e8f2a5b9c4d7e0f3a6b8c1d4")
+// ※ リロード確認ダイアログが表示されます
+
+// 全てのブロックを解除（確認あり）
+clearBlockedUsers()
+// ※ 確認ダイアログが表示されます
+```
+
+## 機能
+
+### ✅ 実装済み
+- ユーザー単位でのコメントブロック
+- コメント詳細パネルにブロックボタンを追加
+- ブロック状態の永続化（localStorage）
+- fetch APIインターセプトによるコメントフィルタリング
+- ブロック済みユーザー一覧表示（コンソールコマンド）
+- 個別ブロック解除機能（コンソールコマンド）
+- 全ブロック解除機能（コンソールコマンド）
+
+### ⚠️ 既知の制限事項
+1. **リアルタイム反映されない**
+   - ブロック追加/解除後、ページをリロード（F5）する必要があります
+   - 複数ユーザーを連続ブロックした後、まとめてリロードできます
+
+2. **既にブロック済みのユーザーを再度ブロックしようとした場合**
+   - 警告メッセージが表示されます
+   - これは意図した動作です（リロード前に同じユーザーを重複ブロックしようとした場合の防止策）
+
+3. **SPA遷移未対応**
+   - 動画間を移動する際の挙動は未確認です
+
+## トラブルシューティング
+
+### ボタンが表示されない
+
+**確認事項**：
+1. Tampermonkeyが有効になっているか確認
+2. スクリプトが有効化されているか確認（Tampermonkeyアイコンから）
+3. コンソールでエラーが出ていないか確認
+
+**対処法**：
+- ページをリロード（F5）
+- Tampermonkeyを無効化→有効化
+- スクリプトを再インストール
+
+---
+
+### ブロックしてもコメントが消えない
+
+**確認事項**：
+1. ページをリロードしたか確認
+2. コンソールで `showBlockedUsers()` を実行し、ユーザーIDが登録されているか確認
+3. コンソールログで `[Niconico Block]` で始まるメッセージを確認
+
+**対処法**：
+- コメント取得APIが正しくインターセプトされているか確認
+- コンソールに `Filtered X comments` というログが出ているか確認
+
+---
+
+### 「コメント番号を取得できませんでした」エラー
+
+**原因**：
+- コメント詳細パネルのDOM構造が変更された可能性
+
+**対処法**：
+1. 開発者ツールでコメント詳細パネルのDOM構造を確認
+2. `getCommentNumber()` 関数のセレクタを修正
+
+---
+
+### 「ユーザーIDを取得できませんでした」エラー
+
+**原因**：
+- `window.__niconico_comment_map__` が正しく作成されていない
+- コメントAPIがまだ呼ばれていない
+
+**対処法**：
+1. コンソールで `window.__niconico_comment_map__` を確認
+2. コメント取得後に再度試す
+3. ページをリロードして最初からやり直す
+
+## 開発メモ
+
+### 主要な実装
+
+1. **Fetch APIインターセプト**
+   - `window.fetch` をラップ
+   - コメントAPI (`nvcomment.nicovideo.jp/v1/threads`) を検出
+   - ブロックユーザーのコメントをレスポンスから除外
+
+2. **コメント番号→userIdマップ**
+   - `window.__niconico_comment_map__` に保存
+   - UIでクリックされたコメント番号から逆引き可能
+
+3. **MutationObserver**
+   - コメント詳細パネルの表示を監視
+   - パネルが表示されたらブロックボタンを追加
+
+### スクリプトの構成
+
+```javascript
+// セクション1: ストレージ管理（localStorage）
+getBlockedUsers()
+addBlockedUser(userId)
+removeBlockedUser(userId)
+
+// セクション2: Fetch APIインターセプト
+window.fetch = async function(...) { ... }
+
+// セクション3: UI操作
+getCommentNumber()
+findButtonContainer()
+addBlockButton(container)
+observeCommentPanel()
+
+// セクション4: 初期化
+// DOMContentLoaded または即座実行
+```
