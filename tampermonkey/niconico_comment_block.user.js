@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 コメントユーザーブロック
 // @namespace    http://tampermonkey.net/
-// @version      0.1.2
+// @version      0.2.0
 // @description  ニコニコ動画で任意のユーザーのコメントをブロックできる機能
 // @author       You
 // @match        https://www.nicovideo.jp/watch/*
@@ -13,6 +13,9 @@
     'use strict';
 
     const STORAGE_KEY = 'niconico_blocked_users';
+    // ブロックしたユーザーの詳細（userId → コメント本文など）。一覧UIなどで使うための補助データで、
+    // 壊れてもブロック自体に影響しないよう、IDリストとは別のキーに保存する
+    const DETAILS_KEY = 'niconico_blocked_user_details';
 
     // =====================================
     // セクション1: ストレージ管理（localStorage版）
@@ -65,6 +68,54 @@
         }
     }
 
+    // 詳細データを読み込み、updateで変更して保存する。updateがfalseを返した場合は保存しない
+    function updateBlockedUserDetails(update) {
+        try {
+            const data = localStorage.getItem(DETAILS_KEY);
+            const details = data ? JSON.parse(data) : {};
+            if (details === null || typeof details !== 'object' || Array.isArray(details)) {
+                throw new Error('詳細データの形式が不正です');
+            }
+            if (update(details) !== false) {
+                localStorage.setItem(DETAILS_KEY, JSON.stringify(details));
+            }
+        } catch (error) {
+            console.error('[Niconico Block] Failed to update blocked user details:', error);
+        }
+    }
+
+    // blockedAtは、ブロック日時が不明な場合（後から補完した場合）はnull
+    function createUserDetail(comment, blockedAt) {
+        return {
+            body: comment.body,
+            postedAt: comment.postedAt,
+            videoId: location.pathname.match(/^\/watch\/([^/]+)/)?.[1] ?? null,
+            threadId: comment.threadId,
+            fork: comment.fork,
+            no: comment.no,
+            blockedAt
+        };
+    }
+
+    // 詳細のないブロック済みユーザーを、取得したコメントから補完する
+    function fillMissingDetails(threads, blockedUsers) {
+        updateBlockedUserDetails(details => {
+            const missing = new Set(blockedUsers.filter(userId => !details[userId]));
+            let changed = false;
+            threads.forEach(thread => {
+                thread.comments?.forEach(comment => {
+                    if (missing.delete(comment.userId)) {
+                        details[comment.userId] = createUserDetail(
+                            { ...comment, threadId: thread.id, fork: thread.fork }, null
+                        );
+                        changed = true;
+                    }
+                });
+            });
+            return changed;
+        });
+    }
+
     // =====================================
     // セクション2: Fetch APIインターセプト
     // =====================================
@@ -82,6 +133,7 @@
         map.set(comment.no, [...others, {
             threadId: thread.id,
             fork: thread.fork,
+            no: comment.no,
             userId: comment.userId,
             body: comment.body,
             postedAt: comment.postedAt
@@ -145,6 +197,8 @@
 
                 // ブロックリストがある場合、コメントをフィルタリング
                 if (blockedUsers.length > 0) {
+                    fillMissingDetails(threads, blockedUsers);
+
                     const filteredData = JSON.parse(JSON.stringify(data));
 
                     if (filteredData.data && filteredData.data.threads) {
@@ -221,15 +275,15 @@
         return Number.isNaN(postedAt) ? null : postedAt;
     }
 
-    // 表示中のコメントに一致するuserIdをすべて返す関数（重複なし）
-    function findMatchingUserIds(commentNo) {
+    // 表示中のコメントに一致する候補を、ユーザーごとに1件ずつ返す関数
+    function findMatchingComments(commentNo) {
         const fork = getCommentFork();
         const postedAt = getCommentPostedAt();
         const matched = (window.__niconico_comment_map__.get(commentNo) || []).filter(c =>
             (fork === null || c.fork === fork) &&
             (postedAt === null || Date.parse(c.postedAt) === postedAt)
         );
-        return [...new Set(matched.map(c => c.userId))];
+        return [...new Map(matched.map(c => [c.userId, c])).values()];
     }
 
     // ボタンコンテナを探す関数（複数の戦略でフォールバック）
@@ -275,16 +329,17 @@
                 }
 
                 // 表示中のコメントからuserIdを特定
-                const userIds = findMatchingUserIds(commentNo);
-                if (userIds.length === 0) {
+                const comments = findMatchingComments(commentNo);
+                if (comments.length === 0) {
                     alert('ユーザーIDを取得できませんでした');
                     return;
                 }
-                if (userIds.length > 1) {
+                if (comments.length > 1) {
                     alert('同じ番号のコメントが複数あり、ユーザーを特定できませんでした。\n\n誤ブロックを防ぐため、ブロックしていません。');
                     return;
                 }
-                const userId = userIds[0];
+                const comment = comments[0];
+                const userId = comment.userId;
 
                 // 重複チェック
                 const blockedUsers = getBlockedUsers();
@@ -296,6 +351,9 @@
                 // ブロックリストに追加
                 const success = addBlockedUser(userId);
                 if (success) {
+                    updateBlockedUserDetails(details => {
+                        details[userId] = createUserDetail(comment, new Date().toISOString());
+                    });
                     const currentCount = getBlockedUsers().length;
                     alert(`ユーザー ${userId.substring(0, 8)}... をブロックしました。\n\nブロック済みユーザー: ${currentCount}人\n\n※ ページをリロードすると反映されます。`);
                 } else {
@@ -389,6 +447,12 @@
 
         const success = removeBlockedUser(userId);
         if (success) {
+            updateBlockedUserDetails(details => {
+                if (!(userId in details)) {
+                    return false;
+                }
+                delete details[userId];
+            });
             console.log(`✓ ユーザー ${userId} のブロックを解除しました`);
             console.log('ページをリロードすると反映されます');
             const shouldReload = confirm('ページをリロードしますか？');
@@ -422,6 +486,7 @@
         }
 
         localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(DETAILS_KEY);
         console.log('✓ 全てのブロックを解除しました');
         location.reload();
         return true;

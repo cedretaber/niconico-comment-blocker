@@ -171,6 +171,13 @@ clearBlockedUsers()
    - コメント詳細パネルの表示を監視
    - パネルが表示されたらブロックボタンを追加
 
+4. **保存データ（localStorage）**
+   - `niconico_blocked_users`: ブロックしたユーザーIDの配列。ブロック判定に使うのはこれだけ
+   - `niconico_blocked_user_details`: ユーザーIDごとの詳細。今後の一覧UIなどのための補助データで、現在は画面に表示しない
+     - `body`（コメント本文）、`postedAt`（投稿日時）、`videoId`、`threadId`、`fork`（コメントの種類）、`no`（コメント番号）、`blockedAt`（ブロック日時）
+     - 詳細のないブロック済みユーザーは、そのユーザーのコメントを含む動画を開いたときに補完する。この場合 `blockedAt` は `null`
+     - ブロックを解除すると詳細も削除する
+
 ### スクリプトの構成
 
 ```javascript
