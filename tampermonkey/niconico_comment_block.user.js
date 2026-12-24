@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 コメントユーザーブロック
 // @namespace    http://tampermonkey.net/
-// @version      0.1.1
+// @version      0.1.2
 // @description  ニコニコ動画で任意のユーザーのコメントをブロックできる機能
 // @author       You
 // @match        https://www.nicovideo.jp/watch/*
@@ -18,10 +18,19 @@
     // セクション1: ストレージ管理（localStorage版）
     // =====================================
 
+    // 保存データを読み込む（壊れている場合は例外を投げる）
+    function loadBlockedUsers() {
+        const data = localStorage.getItem(STORAGE_KEY);
+        const blockedUsers = data ? JSON.parse(data) : [];
+        if (!Array.isArray(blockedUsers)) {
+            throw new Error('保存データの形式が不正です');
+        }
+        return blockedUsers;
+    }
+
     function getBlockedUsers() {
         try {
-            const data = localStorage.getItem(STORAGE_KEY);
-            return data ? JSON.parse(data) : [];
+            return loadBlockedUsers();
         } catch (error) {
             console.error('[Niconico Block] Failed to get blocked users:', error);
             return [];
@@ -30,7 +39,8 @@
 
     function addBlockedUser(userId) {
         try {
-            const blockedUsers = getBlockedUsers();
+            // 壊れたデータを空リスト扱いで上書きしないよう、getBlockedUsersは使わない
+            const blockedUsers = loadBlockedUsers();
             if (blockedUsers.includes(userId)) {
                 return true;
             }
@@ -45,7 +55,7 @@
 
     function removeBlockedUser(userId) {
         try {
-            const blockedUsers = getBlockedUsers();
+            const blockedUsers = loadBlockedUsers();
             const filtered = blockedUsers.filter(id => id !== userId);
             localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
             return true;
@@ -78,39 +88,57 @@
         }]);
     }
 
+    // 別の動画に移動した場合（取得済みのスレッドを1つも含まない応答）は、前の動画の候補を消す
+    function clearCandidatesOfOtherVideo(threads) {
+        const map = window.__niconico_comment_map__;
+        const ids = new Set(threads.map(thread => thread.id));
+        const isSameVideo = [...map.values()].some(candidates => candidates.some(c => ids.has(c.threadId)));
+        if (!isSameVideo) {
+            map.clear();
+        }
+    }
+
+    // コメント取得API（/v1/threads）か判定する。/v1/threads/{id}/comments（投稿）や /nicorus（ニコる）は対象外
+    function isCommentListRequest(input) {
+        try {
+            const url = new URL(input instanceof Request ? input.url : input, location.href);
+            return url.hostname.endsWith('nvcomment.nicovideo.jp') && url.pathname === '/v1/threads';
+        } catch {
+            return false;
+        }
+    }
+
     // オリジナルのfetchを保存
     const originalFetch = window.fetch;
 
     // fetchをラップ
     window.fetch = async function(...args) {
-        const [url, options] = args;
-
         // オリジナルのfetchを実行
         const response = await originalFetch.apply(this, args);
 
-        // コメント取得APIをインターセプト（コメント投稿は /comments を含むので除外）
-        if (typeof url === 'string' &&
-            url.includes('nvcomment.nicovideo.jp/v1/threads') &&
-            !url.includes('/comments')) {
+        // コメント取得APIをインターセプト
+        if (isCommentListRequest(args[0])) {
             try {
                 // レスポンスをクローンして処理
                 const clonedResponse = response.clone();
                 const data = await clonedResponse.json();
 
+                const threads = data.data?.threads;
+                if (!Array.isArray(threads)) {
+                    // エラー応答など、コメントを含まない場合はそのまま返す
+                    return response;
+                }
+
                 // コメント番号→userIdマップを作成
-                if (data.data && data.data.threads) {
-                    data.data.threads.forEach(thread => {
-                        if (thread.comments) {
-                            thread.comments.forEach(comment => {
-                                if (comment.no && comment.userId) {
-                                    addCommentCandidate(thread, comment);
-                                }
-                            });
+                clearCandidatesOfOtherVideo(threads);
+                threads.forEach(thread => {
+                    thread.comments?.forEach(comment => {
+                        if (comment.no && comment.userId) {
+                            addCommentCandidate(thread, comment);
                         }
                     });
-
-                    console.log('[Niconico Block] Comment map created, size:', window.__niconico_comment_map__.size);
-                }
+                });
+                console.log('[Niconico Block] Comment map created, size:', window.__niconico_comment_map__.size);
 
                 // ブロックリストを取得（localStorageから直接）
                 const blockedUsers = getBlockedUsers();
@@ -271,7 +299,7 @@
                     const currentCount = getBlockedUsers().length;
                     alert(`ユーザー ${userId.substring(0, 8)}... をブロックしました。\n\nブロック済みユーザー: ${currentCount}人\n\n※ ページをリロードすると反映されます。`);
                 } else {
-                    alert('ブロックに失敗しました');
+                    alert('ブロックに失敗しました。\n\n保存データが壊れているか、保存できない状態です。\n詳細は開発者ツールのConsoleを確認してください。');
                 }
             } catch (error) {
                 console.error('[Niconico Block] Block button error:', error);
@@ -375,13 +403,19 @@
 
     // 全てのブロックをクリア
     window.clearBlockedUsers = function() {
-        const blocked = getBlockedUsers();
-        if (blocked.length === 0) {
-            console.log('ブロック済みユーザーはいません');
-            return true;
+        let message;
+        try {
+            const blocked = loadBlockedUsers();
+            if (blocked.length === 0) {
+                console.log('ブロック済みユーザーはいません');
+                return true;
+            }
+            message = `${blocked.length}人のブロックを全て解除しますか？`;
+        } catch (error) {
+            message = '保存データが壊れています。削除して初期化しますか？';
         }
 
-        const shouldClear = confirm(`${blocked.length}人のブロックを全て解除しますか？`);
+        const shouldClear = confirm(message);
         if (!shouldClear) {
             console.log('キャンセルしました');
             return false;
