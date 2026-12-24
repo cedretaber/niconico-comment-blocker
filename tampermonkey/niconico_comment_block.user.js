@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 コメントユーザーブロック
 // @namespace    http://tampermonkey.net/
-// @version      0.1.0
+// @version      0.1.1
 // @description  ニコニコ動画で任意のユーザーのコメントをブロックできる機能
 // @author       You
 // @match        https://www.nicovideo.jp/watch/*
@@ -59,8 +59,24 @@
     // セクション2: Fetch APIインターセプト
     // =====================================
 
-    // コメント番号 → userId の対応マップ
+    // コメント番号 → コメント候補の配列
+    // 番号はスレッド（通常・かんたん・投稿者コメントなど）ごとに振られて重複するため、全候補を保持する
     window.__niconico_comment_map__ = new Map();
+
+    function addCommentCandidate(thread, comment) {
+        const map = window.__niconico_comment_map__;
+        // 同じスレッドを再取得した場合は、重複させず置き換える
+        const others = (map.get(comment.no) || []).filter(
+            c => c.threadId !== thread.id || c.fork !== thread.fork
+        );
+        map.set(comment.no, [...others, {
+            threadId: thread.id,
+            fork: thread.fork,
+            userId: comment.userId,
+            body: comment.body,
+            postedAt: comment.postedAt
+        }]);
+    }
 
     // オリジナルのfetchを保存
     const originalFetch = window.fetch;
@@ -87,11 +103,7 @@
                         if (thread.comments) {
                             thread.comments.forEach(comment => {
                                 if (comment.no && comment.userId) {
-                                    window.__niconico_comment_map__.set(comment.no, {
-                                        userId: comment.userId,
-                                        body: comment.body,
-                                        postedAt: comment.postedAt
-                                    });
+                                    addCommentCandidate(thread, comment);
                                 }
                             });
                         }
@@ -166,6 +178,32 @@
         return null;
     }
 
+    // コメントの種類（main / easy / owner）を「コメントを通報」リンクから取得する関数
+    function getCommentFork() {
+        const link = document.querySelector('a[href*="/abuse_report/"][href*="commentNumber="]');
+        return link ? new URL(link.href).searchParams.get('fork') : null;
+    }
+
+    // 書込日時をエポックミリ秒で取得する関数
+    function getCommentPostedAt() {
+        const timeElement = Array.from(document.querySelectorAll('p'))
+            .find(p => p.textContent.includes('書込日時：'))
+            ?.querySelector('time[datetime]');
+        const postedAt = timeElement ? Date.parse(timeElement.dateTime) : NaN;
+        return Number.isNaN(postedAt) ? null : postedAt;
+    }
+
+    // 表示中のコメントに一致するuserIdをすべて返す関数（重複なし）
+    function findMatchingUserIds(commentNo) {
+        const fork = getCommentFork();
+        const postedAt = getCommentPostedAt();
+        const matched = (window.__niconico_comment_map__.get(commentNo) || []).filter(c =>
+            (fork === null || c.fork === fork) &&
+            (postedAt === null || Date.parse(c.postedAt) === postedAt)
+        );
+        return [...new Set(matched.map(c => c.userId))];
+    }
+
     // ボタンコンテナを探す関数（複数の戦略でフォールバック）
     function findButtonContainer() {
         // 方法1: 「再生時間に移動」ボタンから探す（最も堅牢）
@@ -208,14 +246,17 @@
                     return;
                 }
 
-                // commentMapからuserIdを取得
-                const commentData = window.__niconico_comment_map__?.get(commentNo);
-                const userId = commentData?.userId;
-
-                if (!userId) {
+                // 表示中のコメントからuserIdを特定
+                const userIds = findMatchingUserIds(commentNo);
+                if (userIds.length === 0) {
                     alert('ユーザーIDを取得できませんでした');
                     return;
                 }
+                if (userIds.length > 1) {
+                    alert('同じ番号のコメントが複数あり、ユーザーを特定できませんでした。\n\n誤ブロックを防ぐため、ブロックしていません。');
+                    return;
+                }
+                const userId = userIds[0];
 
                 // 重複チェック
                 const blockedUsers = getBlockedUsers();
