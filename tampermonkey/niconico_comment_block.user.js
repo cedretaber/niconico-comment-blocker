@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 コメントユーザーブロック
 // @namespace    http://tampermonkey.net/
-// @version      0.2.0
+// @version      0.3.0
 // @description  ニコニコ動画で任意のユーザーのコメントをブロックできる機能
 // @author       You
 // @match        https://www.nicovideo.jp/watch/*
@@ -68,14 +68,24 @@
         }
     }
 
+    function isPlainObject(value) {
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    // 詳細データを読み込む（壊れている場合は例外を投げる）
+    function loadBlockedUserDetails() {
+        const data = localStorage.getItem(DETAILS_KEY);
+        const details = data ? JSON.parse(data) : {};
+        if (!isPlainObject(details)) {
+            throw new Error('詳細データの形式が不正です');
+        }
+        return details;
+    }
+
     // 詳細データを読み込み、updateで変更して保存する。updateがfalseを返した場合は保存しない
     function updateBlockedUserDetails(update) {
         try {
-            const data = localStorage.getItem(DETAILS_KEY);
-            const details = data ? JSON.parse(data) : {};
-            if (details === null || typeof details !== 'object' || Array.isArray(details)) {
-                throw new Error('詳細データの形式が不正です');
-            }
+            const details = loadBlockedUserDetails();
             if (update(details) !== false) {
                 localStorage.setItem(DETAILS_KEY, JSON.stringify(details));
             }
@@ -471,6 +481,52 @@
         return true;
     };
 
+    // ブロックリストをJSON文字列で返す。失敗時は、copy()で空の内容がコピーされないよう例外を投げる
+    window.exportBlockedUsers = function() {
+        let users;
+        try {
+            users = loadBlockedUsers();
+        } catch (error) {
+            throw new Error(`ブロックリストを書き出せません: ${error.message}`);
+        }
+
+        let details = {};
+        try {
+            details = loadBlockedUserDetails();
+        } catch (error) {
+            console.error('[Niconico Block] 詳細データが壊れているため、ユーザーIDだけを書き出します:', error);
+        }
+        return JSON.stringify({ users, details }, null, 2);
+    };
+
+    // 書き出したデータ（オブジェクトまたはJSON文字列）を、今のブロックリストに統合する
+    window.importBlockedUsers = function(input) {
+        try {
+            const data = typeof input === 'string' ? JSON.parse(input) : input;
+            const { users, details = {} } = data ?? {};
+            if (!Array.isArray(users) || !users.every(id => typeof id === 'string' && id !== '') ||
+                !isPlainObject(details) || !Object.values(details).every(isPlainObject)) {
+                throw new Error('データの形式が不正です。exportBlockedUsers() で書き出した内容を渡してください');
+            }
+
+            const current = loadBlockedUsers();
+            const merged = [...new Set([...current, ...users])];
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            updateBlockedUserDetails(saved => {
+                const added = users.filter(id => Object.hasOwn(details, id) && !Object.hasOwn(saved, id));
+                added.forEach(id => { saved[id] = details[id]; });
+                return added.length > 0;
+            });
+
+            console.log(`✓ ${merged.length - current.length}人を追加しました（合計: ${merged.length}人）`);
+            console.log('ページをリロードすると反映されます');
+            return true;
+        } catch (error) {
+            console.error('[Niconico Block] 読み込みに失敗しました。ブロックリストは変更していません:', error);
+            return false;
+        }
+    };
+
     // ヘルプを表示
     window.showBlockCommands = function() {
         console.log('=== ニコニコ動画 コメントブロック コマンド一覧 ===');
@@ -484,6 +540,12 @@
         console.log('');
         console.log('clearBlockedUsers()');
         console.log('  → 全てのブロックを解除（確認あり）');
+        console.log('');
+        console.log('copy(exportBlockedUsers())');
+        console.log('  → ブロックリストをJSONでクリップボードにコピー');
+        console.log('');
+        console.log('importBlockedUsers(コピーしたJSON)');
+        console.log('  → 書き出したブロックリストを今のリストに追加');
         console.log('');
         console.log('showBlockCommands()');
         console.log('  → このヘルプを表示');
