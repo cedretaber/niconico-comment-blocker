@@ -178,6 +178,19 @@ clearBlockedUsers()
      - 0.1.x以前でブロックしたユーザーには詳細がない（原因のコメントが分からないため、後から補完しない）
      - ブロックを解除すると詳細も削除する
 
+### テスト
+
+動画ページを模したページを実際のブラウザ（Playwright）で開き、スクリプトの動作を確認します。Node.js 22以上が必要です。スクリプトを使うだけなら不要です。
+
+```bash
+npm install
+npx playwright install --only-shell chromium
+npm test
+```
+
+- 共有ライブラリの不足でブラウザが起動しない場合は `sudo npx playwright install-deps chromium` を実行してください
+- ニコニコ動画にはアクセスしません。そのため、サイト側の仕様変更は検知できません
+
 ### スクリプトの構成
 
 ```javascript

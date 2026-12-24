@@ -1,0 +1,11 @@
+{
+  "name": "niconico-comment-blocker",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test --test-timeout=30000 tests/*.test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
