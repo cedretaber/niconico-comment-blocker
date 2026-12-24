@@ -173,9 +173,9 @@ clearBlockedUsers()
 
 4. **保存データ（localStorage）**
    - `niconico_blocked_users`: ブロックしたユーザーIDの配列。ブロック判定に使うのはこれだけ
-   - `niconico_blocked_user_details`: ユーザーIDごとの詳細。今後の一覧UIなどのための補助データで、現在は画面に表示しない
+   - `niconico_blocked_user_details`: ブロックの原因になったコメントの情報（ユーザーIDごと）。今後の一覧UIなどのための補助データで、現在は画面に表示しない
      - `body`（コメント本文）、`postedAt`（投稿日時）、`videoId`、`threadId`、`fork`（コメントの種類）、`no`（コメント番号）、`blockedAt`（ブロック日時）
-     - 詳細のないブロック済みユーザーは、そのユーザーのコメントを含む動画を開いたときに補完する。この場合 `blockedAt` は `null`
+     - 0.1.x以前でブロックしたユーザーには詳細がない（原因のコメントが分からないため、後から補完しない）
      - ブロックを解除すると詳細も削除する
 
 ### スクリプトの構成

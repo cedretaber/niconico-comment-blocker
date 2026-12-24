@@ -13,7 +13,7 @@
     'use strict';
 
     const STORAGE_KEY = 'niconico_blocked_users';
-    // ブロックしたユーザーの詳細（userId → コメント本文など）。一覧UIなどで使うための補助データで、
+    // ブロックしたユーザーの詳細（userId → ブロックの原因になったコメントの本文など）。一覧UIなどで使うための補助データで、
     // 壊れてもブロック自体に影響しないよう、IDリストとは別のキーに保存する
     const DETAILS_KEY = 'niconico_blocked_user_details';
 
@@ -84,8 +84,8 @@
         }
     }
 
-    // blockedAtは、ブロック日時が不明な場合（後から補完した場合）はnull
-    function createUserDetail(comment, blockedAt) {
+    // ブロックの原因になったコメントから詳細を作る
+    function createUserDetail(comment) {
         return {
             body: comment.body,
             postedAt: comment.postedAt,
@@ -93,27 +93,8 @@
             threadId: comment.threadId,
             fork: comment.fork,
             no: comment.no,
-            blockedAt
+            blockedAt: new Date().toISOString()
         };
-    }
-
-    // 詳細のないブロック済みユーザーを、取得したコメントから補完する
-    function fillMissingDetails(threads, blockedUsers) {
-        updateBlockedUserDetails(details => {
-            const missing = new Set(blockedUsers.filter(userId => !details[userId]));
-            let changed = false;
-            threads.forEach(thread => {
-                thread.comments?.forEach(comment => {
-                    if (missing.delete(comment.userId)) {
-                        details[comment.userId] = createUserDetail(
-                            { ...comment, threadId: thread.id, fork: thread.fork }, null
-                        );
-                        changed = true;
-                    }
-                });
-            });
-            return changed;
-        });
     }
 
     // =====================================
@@ -197,8 +178,6 @@
 
                 // ブロックリストがある場合、コメントをフィルタリング
                 if (blockedUsers.length > 0) {
-                    fillMissingDetails(threads, blockedUsers);
-
                     const filteredData = JSON.parse(JSON.stringify(data));
 
                     if (filteredData.data && filteredData.data.threads) {
@@ -352,7 +331,7 @@
                 const success = addBlockedUser(userId);
                 if (success) {
                     updateBlockedUserDetails(details => {
-                        details[userId] = createUserDetail(comment, new Date().toISOString());
+                        details[userId] = createUserDetail(comment);
                     });
                     const currentCount = getBlockedUsers().length;
                     alert(`ユーザー ${userId.substring(0, 8)}... をブロックしました。\n\nブロック済みユーザー: ${currentCount}人\n\n※ ページをリロードすると反映されます。`);
